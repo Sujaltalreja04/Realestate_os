@@ -150,6 +150,41 @@ export async function fetchPoisAround(center: LngLat, radiusM: number): Promise<
   return els.map(toPoi).filter((x): x is OsmPoi => !!x)
 }
 
+/** Trades shown in the "Nearby services" layer. */
+export type Trade = 'plumber' | 'electrician'
+export interface OsmService extends OsmElement {
+  trade: Trade
+  /** What OpenStreetMap says it is, e.g. "Electrician" or "Electrical shop". */
+  kind: string
+  phone?: string
+}
+
+function serviceOf(t: Record<string, string>): { trade: Trade; kind: string } | null {
+  if (t.craft === 'plumber') return { trade: 'plumber', kind: 'Plumber' }
+  if (t.craft === 'electrician') return { trade: 'electrician', kind: 'Electrician' }
+  if (t.shop === 'electrical') return { trade: 'electrician', kind: 'Electrical shop' }
+  if (t.shop === 'plumbing' || t.shop === 'bathroom_furnishing') return { trade: 'plumber', kind: 'Plumbing shop' }
+  if (t.trade === 'plumbing') return { trade: 'plumber', kind: 'Plumbing supplies' }
+  if (t.trade === 'electrical') return { trade: 'electrician', kind: 'Electrical supplies' }
+  return null
+}
+
+/** Plumbers and electricians (and their supply shops) mapped on OpenStreetMap around a point. */
+export async function fetchServicesAround(center: LngLat, radiusM: number): Promise<OsmService[]> {
+  const area = `around:${radiusM},${center[1].toFixed(5)},${center[0].toFixed(5)}`
+  const q = `[out:json][timeout:25];(nwr["craft"~"^(plumber|electrician)$"](${area});nwr["shop"~"^(electrical|plumbing|bathroom_furnishing)$"](${area});nwr["trade"~"^(plumbing|electrical)$"](${area}););out tags center;`
+  const els = await overpass(q, `svc:${radiusM}:${center[1].toFixed(3)},${center[0].toFixed(3)}`)
+  const out: OsmService[] = []
+  for (const el of els) {
+    const t = el.tags ?? {}
+    const s = serviceOf(t)
+    const c = el.center ?? (el.lat != null ? { lat: el.lat, lon: el.lon! } : undefined)
+    if (!s || !c) continue
+    out.push({ id: `${el.type}/${el.id}`, name: t.name ?? t['name:en'], tags: t, center: [c.lon, c.lat], ...s, phone: t.phone ?? t['contact:phone'] ?? t['contact:mobile'] })
+  }
+  return out
+}
+
 export async function countBuildingsAround(center: LngLat, radiusM: number): Promise<number> {
   const q = `[out:json][timeout:25];way["building"](around:${radiusM},${center[1].toFixed(5)},${center[0].toFixed(5)});out count;`
   const els = await overpass(q, `bcount:${radiusM}:${center[1].toFixed(3)},${center[0].toFixed(3)}`)

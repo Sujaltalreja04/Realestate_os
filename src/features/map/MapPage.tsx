@@ -29,7 +29,7 @@ import { bhkNumbers, type Property } from '@/features/projects/model'
 import { useUnits } from '@/features/client/units'
 import { SourceBadge, SourceLegend } from './provenance'
 import { buildingHeight, fetchAreas, fetchPois, fetchPoisAround, POI_META, snapBBox, type BBox, type LngLat, type OsmArea, type OsmPoi, type PoiCategory } from './osm'
-import { fmtKm, geocode, haversineKm, reverseGeocode, searchPlaces } from './geo'
+import { fmtKm, fmtMin, geocode, haversineKm, reverseGeocode, routeLine, searchPlaces } from './geo'
 import { INDIA_MAX_BOUNDS, LOCALITY_COORDS, VIEWS } from './places'
 import { describe, type Described, type Selection } from './describe'
 import { InfoPanel } from './InfoPanel'
@@ -42,6 +42,11 @@ import { saveAsset } from '@/features/assets/store'
 import type { AssetLayerHandle } from '@/features/assets/mapModelLayer'
 import type { Asset } from '@/features/assets/store'
 import { interpret, type MapQuery } from './aiSearch'
+import { useNearbyServices, type ServiceFilter } from '@/features/services/nearby'
+import { NearbyServices, TradeBadge } from '@/features/services/NearbyServices'
+import { TRADE_META, type Trade } from '@/features/services/store'
+import { expandCluster, SERVICE_CLUSTER_LAYER, SERVICE_PIN_LAYER, serviceCardHtml, setServiceData, setServiceHover, setServiceRoute } from '@/features/services/mapLayer'
+import { telHref, whatsappHref } from '@/features/services/store'
 
 /* ── Constants ─────────────────────────────────────────────────── */
 
@@ -150,6 +155,14 @@ export default function MapPage() {
   const [focusUnit, setFocusUnit] = useState<string | null>(null)
   const [assetLayerReady, setAssetLayerReady] = useState(0)
   const assetLayerRef = useRef<AssetLayerHandle | null>(null)
+  // Nearby services (plumbers, electricians) around the open asset.
+  const [servicesWanted, setServicesWanted] = useState(false)
+  const [servicesOn, setServicesOn] = useState(false)
+  const [serviceFilter, setServiceFilter] = useState<ServiceFilter>('all')
+  const [hoverService, setHoverService] = useState<string | null>(null)
+  const [focusService, setFocusService] = useState<string | null>(null)
+  const focusServiceRef = useRef<string | null>(null)
+  focusServiceRef.current = focusService
   const adjustingRef = useRef(false)
   adjustingRef.current = adjusting
   const dragRef = useRef<{ dLng: number; dLat: number; center: LngLat } | null>(null)
@@ -373,6 +386,14 @@ export default function MapPage() {
     const HOVER = ['osm-pois', 'demo-infra', 'osm-buildings', 'demo-buildings', 'osm-roads-hit', 'demo-parcels-fill', 'osm-landuse']
     map.on('mousemove', (e) => {
       if (dragRef.current) return
+      const svc = serviceAt(map, e.point)
+      if (svc) {
+        map.getCanvas().style.cursor = 'pointer'
+        if (svc.layer.id === SERVICE_PIN_LAYER && String(svc.properties?.id) === focusServiceRef.current) return void popup.remove()
+        const label = tooltipFor(svc, areas.current, pois.current)
+        if (label) popup.setLngLat(e.lngLat).setHTML(label).addTo(map)
+        return
+      }
       const hit = assetLayerRef.current?.pick(e.point)
       setAssetHover(hit ? hit.floor : null)
       if (hit) {
@@ -492,6 +513,14 @@ export default function MapPage() {
     if (!map || !ready) return
     const ORDER = ['osm-pois', 'demo-infra', 'osm-buildings', 'demo-buildings', 'osm-roads-hit', 'demo-parcels-fill', 'osm-landuse']
     const onClick = (e: maplibregl.MapMouseEvent) => {
+      // Nearby services sit on top of everything, including the 3D building.
+      const svc = serviceAt(map, e.point)
+      if (svc) {
+        const at = (svc.geometry as GeoJSON.Point).coordinates as LngLat
+        if (svc.layer.id === SERVICE_CLUSTER_LAYER) void expandCluster(map, Number(svc.properties?.cluster_id), at)
+        else setFocusService(String(svc.properties?.id))
+        return
+      }
       const hit = assetLayerRef.current?.pick(e.point)
       if (hit) {
         if (adjustingRef.current) return
@@ -785,6 +814,100 @@ export default function MapPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assetFloor])
+  /* ── Nearby services around the open asset ──────────────────── */
+
+  const services = useNearbyServices(activeAsset?.center ?? null, !!activeAsset && servicesWanted)
+  const shownServices = useMemo(() => (serviceFilter === 'all' ? services.items : services.items.filter((i) => i.trade === serviceFilter)), [services.items, serviceFilter])
+  // Each asset starts with the layer off; it turns on when its Services tab is opened.
+  useEffect(() => {
+    setServicesWanted(false)
+    setServicesOn(false)
+    setHoverService(null)
+    setFocusService(null)
+  }, [openAsset])
+  const assetLng = activeAsset?.center[0]
+  const assetLat = activeAsset?.center[1]
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) return
+    const center: LngLat | null = assetLng != null && assetLat != null ? [assetLng, assetLat] : null
+    setServiceData(map, { visible: servicesOn && !!center, center, items: shownServices })
+  }, [ready, servicesOn, assetLng, assetLat, shownServices])
+  // Highlight and draw the road route to the service under the pointer (or the one picked).
+  const routeTo = hoverService ?? focusService
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready) return
+    setServiceHover(map, servicesOn ? routeTo : null)
+    const item = routeTo ? services.items.find((i) => i.id === routeTo) : undefined
+    if (!servicesOn || !item || assetLng == null || assetLat == null) return setServiceRoute(map, null)
+    let live = true
+    void routeLine([assetLng, assetLat], item.center).then((r) => live && setServiceRoute(map, { ...r, trade: item.trade }))
+    return () => {
+      live = false
+    }
+  }, [ready, servicesOn, routeTo, services.items, assetLng, assetLat])
+  // Left-panel switches: one per trade, mapped onto the layer switch and the list filter.
+  const tradeOn = (t: Trade) => servicesOn && (serviceFilter === 'all' || serviceFilter === t)
+  const toggleTrade = (t: Trade) => {
+    const p = t === 'plumber' ? !tradeOn('plumber') : tradeOn('plumber')
+    const e = t === 'electrician' ? !tradeOn('electrician') : tradeOn('electrician')
+    if (!p && !e) return setServicesOn(false)
+    setServicesWanted(true)
+    setServicesOn(true)
+    setServiceFilter(p && e ? 'all' : p ? 'plumber' : 'electrician')
+  }
+  // While services are on, other points of interest step back so the trade badges stand out.
+  const servicesShowing = servicesOn && !!activeAsset
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready || !map.getLayer('osm-pois')) return
+    map.setPaintProperty('osm-pois', 'circle-opacity', servicesShowing ? 0.25 : 1)
+    map.setPaintProperty('osm-pois', 'circle-stroke-opacity', servicesShowing ? 0.25 : 1)
+  }, [ready, servicesShowing])
+
+  // Detail card on the map for the picked service (from a badge or a list row).
+  const cardItem = focusService && servicesOn ? services.items.find((i) => i.id === focusService) : undefined
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !ready || !cardItem || assetLng == null || assetLat == null) return
+    const i = cardItem
+    const html = serviceCardHtml(
+      i,
+      [assetLng, assetLat],
+      { time: i.drive ? `${i.drive.method === 'straight' ? '~' : ''}${fmtMin(i.drive.min)}` : '~' + fmtMin((i.km * 1.35 * 60) / 28), km: fmtKm(i.drive?.km ?? i.km) },
+      { tel: i.phone ? telHref(i.phone) : undefined, wa: i.whatsapp ? whatsappHref(i.whatsapp) : i.phone ? whatsappHref(i.phone) : null },
+    )
+    let closingByCode = false
+    const card = new maplibregl.Popup({ anchor: 'bottom', offset: [0, -50], maxWidth: '300px', className: 'reos-svc-pop', focusAfterOpen: false, closeOnClick: false })
+      .setLngLat(i.center)
+      .setHTML(html)
+      .addTo(map)
+    // Closed by its × button: clear the pick (but not when replaced by another pick or a data refresh).
+    card.on('close', () => {
+      if (!closingByCode) setFocusService((cur) => (cur === i.id ? null : cur))
+    })
+    return () => {
+      closingByCode = true
+      card.remove()
+    }
+  }, [ready, cardItem, assetLng, assetLat])
+
+  // Picking a service brings it into view next to the building.
+  useEffect(() => {
+    const map = mapRef.current
+    const item = focusService ? services.items.find((i) => i.id === focusService) : undefined
+    if (!map || !item || assetLng == null || assetLat == null) return
+    if (map.getBounds().contains(item.center)) return
+    const wide = window.innerWidth >= 1024
+    map.fitBounds(new maplibregl.LngLatBounds([assetLng, assetLat], [assetLng, assetLat]).extend(item.center), {
+      maxZoom: 16.5,
+      duration: 900,
+      padding: { top: 80, bottom: wide ? 80 : window.innerHeight * 0.45, left: wide ? 400 : 40, right: wide ? 460 : 40 },
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusService])
+
   // A different floor (or asset) clears the focused office.
   useEffect(() => setFocusUnit(null), [assetFloor, openAsset])
   useEffect(() => assetLayerRef.current?.focusOffice(focusUnit), [focusUnit, assetLayerReady])
@@ -1120,6 +1243,29 @@ export default function MapPage() {
               </div>
             </Group>
 
+            <Group title="Nearby services" hint={activeAsset ? undefined : 'Open a building to see plumbers and electricians within 3 km of it.'}>
+              {(Object.keys(TRADE_META) as Trade[]).map((t) => (
+                <label key={t} className={cn('flex items-center gap-2.5 rounded-md px-1.5 py-1', activeAsset ? 'cursor-pointer hover:bg-accent' : 'opacity-50')}>
+                  <input type="checkbox" disabled={!activeAsset} checked={tradeOn(t)} onChange={() => toggleTrade(t)} className="size-3.5 accent-[var(--brand)]" />
+                  <TradeBadge trade={t} verified className="size-4 rounded border [&_svg]:size-2.5" />
+                  <span className="flex-1">{TRADE_META[t].plural}</span>
+                  {servicesShowing && <span className="text-xs tabular-nums text-muted-foreground">{services.items.filter((i) => i.trade === t).length}</span>}
+                </label>
+              ))}
+              {!activeAsset && (
+                <button
+                  onClick={() => {
+                    const id = assets.find((a) => a.id === 'shivalik-shilp')?.id ?? assets[0]?.id
+                    if (id) openAssetOnMap(id)
+                  }}
+                  disabled={!assets.length}
+                  className="mt-1 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground disabled:opacity-50"
+                >
+                  Open Shivalik Shilp
+                </button>
+              )}
+            </Group>
+
             {hasGoogle && (
               <Group title="Map data">
                 <div className="grid grid-cols-2 gap-1.5">
@@ -1283,7 +1429,7 @@ export default function MapPage() {
   )
 
   return (
-    <div className="relative h-[calc(100svh-4rem)] min-h-[560px] overflow-hidden bg-zinc-900" data-lenis-prevent>
+    <div className={cn('relative h-[calc(100svh-4rem)] min-h-[560px] overflow-hidden bg-zinc-900', servicesShowing && 'svc-focus')} data-lenis-prevent>
       <style>{MARKER_CSS}</style>
       <div className="absolute inset-0">
         <div ref={container} className="h-full w-full" />
@@ -1313,8 +1459,30 @@ export default function MapPage() {
           onRotate={(deg) => saveAsset({ ...activeAsset, rotationDeg: deg })}
           focusUnitId={focusUnit}
           onFocusUnit={setFocusUnit}
+          onServicesOpen={() => {
+            if (!servicesWanted) setServicesOn(true)
+            setServicesWanted(true)
+          }}
+          servicesFocus={focusService}
+          services={
+            <NearbyServices
+              items={services.items}
+              state={services.state}
+              osmState={services.osmState}
+              filter={serviceFilter}
+              onFilter={setServiceFilter}
+              onMap={servicesOn}
+              onToggleMap={setServicesOn}
+              hovered={hoverService}
+              onHover={setHoverService}
+              focused={focusService}
+              onFocus={(id) => setFocusService((cur) => (cur === id ? null : id))}
+            />
+          }
         />
       )}
+
+      {servicesShowing && <ServicesLegend />}
 
       {/* Desktop side panel */}
       <aside className="absolute bottom-4 left-4 top-4 z-10 hidden w-[340px] overflow-hidden rounded-xl border bg-background/95 shadow-2xl backdrop-blur lg:block">{sidePanel}</aside>
@@ -1462,6 +1630,9 @@ function MapAssetPanel({
   onRotate,
   focusUnitId,
   onFocusUnit,
+  services,
+  onServicesOpen,
+  servicesFocus,
 }: {
   asset: Asset
   assets: Asset[]
@@ -1477,6 +1648,9 @@ function MapAssetPanel({
   onRotate: (deg: number) => void
   focusUnitId: string | null
   onFocusUnit: (id: string | null) => void
+  services: React.ReactNode
+  onServicesOpen: () => void
+  servicesFocus: string | null
 }) {
   const { nearby, areasState } = useAssetSurroundings(asset, assets)
   return (
@@ -1492,6 +1666,9 @@ function MapAssetPanel({
       onClose={onClose}
       focusUnitId={focusUnitId}
       onFocusUnit={onFocusUnit}
+      services={services}
+      onServicesOpen={onServicesOpen}
+      servicesFocus={servicesFocus}
       className="animate-reveal absolute inset-x-0 bottom-0 z-20 h-[62%] overflow-hidden rounded-t-2xl border shadow-2xl [animation-duration:0.35s] lg:inset-x-auto lg:bottom-4 lg:right-4 lg:top-4 lg:h-auto lg:w-[420px] lg:rounded-xl"
       toolbar={
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1538,6 +1715,32 @@ function MapAssetPanel({
   )
 }
 
+/** Key for the services layer, bottom-left of the map while it is on. */
+function ServicesLegend() {
+  return (
+    <div className="pointer-events-none absolute bottom-10 left-3 z-[6] hidden rounded-lg border bg-background/95 px-3 py-2 text-[11px] shadow-lg backdrop-blur sm:block lg:left-[372px]">
+      <p className="mb-1.5 font-medium">Nearby services</p>
+      <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-1">
+        <span className="flex gap-0.5">
+          <TradeBadge trade="plumber" verified className="size-4 rounded border [&_svg]:size-2.5" />
+          <TradeBadge trade="electrician" verified className="size-4 rounded border [&_svg]:size-2.5" />
+        </span>
+        <span>Plumber · Electrician</span>
+        <TradeBadge trade="plumber" verified className="size-4 rounded border [&_svg]:size-2.5" />
+        <span>Verified by your team</span>
+        <TradeBadge trade="plumber" verified={false} className="size-4 rounded border [&_svg]:size-2.5" />
+        <span>Unverified listing</span>
+        <TradeBadge trade="plumber" verified={false} approx className="size-4 rounded border [&_svg]:size-2.5" />
+        <span>Approximate location</span>
+        <span className="mx-auto size-3.5 rounded-full border-2 border-white bg-slate-700 shadow" />
+        <span>Group: click to zoom in</span>
+        <span className="mx-auto h-0 w-4 border-t-2 border-dashed border-slate-700" />
+        <span>1 km and 3 km from the building</span>
+      </div>
+    </div>
+  )
+}
+
 function chips(q: MapQuery) {
   const c: string[] = [q.target === 'amenities' ? 'Amenities' : q.target === 'place' ? 'Go to place' : 'Projects']
   if (q.bhk) c.push(`${q.bhk} BHK`)
@@ -1550,11 +1753,28 @@ function chips(q: MapQuery) {
   return c
 }
 
+/** The nearby-service badge or cluster under a screen point, when that layer is showing. */
+function serviceAt(map: MLMap, point: maplibregl.PointLike) {
+  const layers = [SERVICE_PIN_LAYER, SERVICE_CLUSTER_LAYER].filter((l) => map.getLayer(l) && map.getLayoutProperty(l, 'visibility') !== 'none')
+  return layers.length ? map.queryRenderedFeatures(point, { layers })[0] : undefined
+}
+
 function tooltipFor(f: MapGeoJSONFeature, areas: Map<string, OsmArea>, pois: Map<string, OsmPoi>) {
   // Asset tooltips are built (and escaped) in geometry.ts.
   const id = String(f.properties?.id)
   const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!)
   switch (f.layer.id) {
+    case SERVICE_PIN_LAYER: {
+      const p = f.properties ?? {}
+      const verified = p.verified === true || p.verified === 'true'
+      return `<b>${esc(String(p.name ?? ''))}</b><br/><span>${esc(String(p.kind ?? ''))} · ${verified ? 'Verified vendor' : 'Unverified'}</span>`
+    }
+    case SERVICE_CLUSTER_LAYER: {
+      const p = Number(f.properties?.plumbers) || 0
+      const e = Number(f.properties?.electricians) || 0
+      const parts = [p && `${p} plumber${p === 1 ? '' : 's'}`, e && `${e} electrician${e === 1 ? '' : 's'}`].filter(Boolean).join(' · ')
+      return `<b>${parts || 'Services'}</b><br/><span>Click to zoom in</span>`
+    }
     case 'osm-pois': {
       const p = pois.get(id)
       return p ? `<b>${esc(p.name ?? POI_META[p.category].label)}</b><br/><span>${POI_META[p.category].label}</span>` : null
@@ -1761,6 +1981,25 @@ function CompareDialog({ items, open, onOpenChange, onRemove }: { items: Describ
 }
 
 const MARKER_CSS = `
+.reos-svc-pop .maplibregl-popup-content{padding:0;border-radius:12px;overflow:hidden;box-shadow:0 10px 30px rgba(15,23,42,.28)}
+.reos-svc-pop .maplibregl-popup-close-button{font-size:18px;width:26px;height:26px;top:4px;right:4px;border-radius:6px;color:#475569}
+.reos-svc-pop .maplibregl-popup-close-button:hover{background:#f1f5f9}
+.svc-card{font:400 12px/1.45 Inter,system-ui,sans-serif;color:#0f172a;padding:12px 14px 12px;border-top:4px solid var(--svc);min-width:230px}
+.svc-kind{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--svc);padding-right:22px}
+.svc-name{font-size:15px;font-weight:600;line-height:1.25;margin:2px 22px 4px 0}
+.svc-meta{color:#334155}
+.svc-status{margin:2px 0 6px;color:#64748b;font-size:11px}
+.svc-ok{color:#047857;font-weight:600}
+.svc-row{color:#334155;margin-top:3px}
+.svc-muted{color:#94a3b8}
+.svc-warn{margin-top:6px;padding:4px 7px;border-radius:6px;background:#fef3c7;color:#92400e;font-size:11px}
+.svc-btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.svc-btn{flex:1 0 auto;text-align:center;padding:6px 9px;border:1px solid #cbd5e1;border-radius:7px;color:#0f172a;text-decoration:none;font-weight:500}
+.svc-btn:hover{background:#f1f5f9}
+.svc-btn.is-primary{background:var(--svc);border-color:var(--svc);color:#fff}
+.svc-btn.is-primary:hover{filter:brightness(.95);background:var(--svc)}
+.svc-focus .reos-marker:not(.is-building){opacity:.3;transition:opacity .2s}
+.svc-focus .reos-marker:not(.is-building):hover{opacity:1}
 .reos-marker{display:flex;flex-direction:column;align-items:center;gap:4px;background:none;border:0;padding:0;cursor:pointer}
 .reos-marker-label{white-space:nowrap;border-radius:999px;background:#0c4a6e;color:#fff;font:500 12px/1 Inter,sans-serif;padding:7px 11px;box-shadow:0 6px 18px rgba(0,0,0,.35);transition:transform .2s,background .2s}
 .reos-marker-label b{font-weight:600;margin-right:4px}

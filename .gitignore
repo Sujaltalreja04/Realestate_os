@@ -56,3 +56,6 @@ desktop.ini
 *.key
 tmp/
 scratch/
+
+# ── Local media (large, not for the repo) ──
+demo-video/

@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import { MediaSlot } from './MediaControls'
-import type { LngLat } from '@/features/map/osm'
+import { parseCoords } from '@/features/map/geo'
 import {
   CSV_TEMPLATE,
   deleteAsset,
@@ -35,15 +35,6 @@ function download(name: string, text: string, type: string) {
   a.download = name
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
-/** "23.02457, 72.50699" or a Google Maps link ("@23.02,72.50" or "q=23.02,72.50") → [lng, lat]. */
-function parseCoords(s: string): LngLat | null {
-  const m = s.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) ?? s.match(/(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/)
-  if (!m) return null
-  const lat = Number(m[1])
-  const lng = Number(m[2])
-  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? [lng, lat] : null
 }
 
 /** Admin: add and edit assets and their offices. Saved in this browser; the map updates immediately. */

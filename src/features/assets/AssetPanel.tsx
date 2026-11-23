@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
-import { Box, Building2, ChevronRight, ExternalLink, Footprints, Layers3, Loader2, MapPin, Pencil, Search, Smartphone, Sparkles, X } from 'lucide-react'
+import { Box, Building2, ChevronRight, ExternalLink, Footprints, Layers3, Loader2, MapPin, Pencil, Search, Smartphone, Sparkles, Wrench, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { fetchAreas, type OsmArea } from '@/features/map/osm'
 import { fmtKm, haversineKm } from '@/features/map/geo'
@@ -75,11 +75,17 @@ interface PanelProps {
   /** Office highlighted from the 3D view (clicked label or block). */
   focusUnitId?: string | null
   onFocusUnit?: (id: string | null) => void
+  /** "Services" tab body (nearby plumbers and electricians); the tab is shown only when given. */
+  services?: ReactNode
+  /** Called when the Services tab is opened, so the caller can load and show the layer. */
+  onServicesOpen?: () => void
+  /** A service picked on the map: switch to the Services tab. */
+  servicesFocus?: string | null
   className?: string
 }
 
 /** Floor directory, AI assistant and details for one asset. Used beside the 3D viewer and on the live map. */
-export function AssetPanel({ asset, assets, selected, onSelect: setSelected, hovered, onHover: setHovered, nearby, areasState, onClose, toolbar, className, focusUnitId, onFocusUnit }: PanelProps) {
+export function AssetPanel({ asset, assets, selected, onSelect: setSelected, hovered, onHover: setHovered, nearby, areasState, onClose, toolbar, className, focusUnitId, onFocusUnit, services, onServicesOpen, servicesFocus }: PanelProps) {
   // Bring the office picked in 3D into view in the list.
   useEffect(() => {
     if (!focusUnitId) return
@@ -87,11 +93,20 @@ export function AssetPanel({ asset, assets, selected, onSelect: setSelected, hov
     const t = setTimeout(() => document.getElementById('unit-row-' + focusUnitId)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 60)
     return () => clearTimeout(t)
   }, [focusUnitId])
-  const [tab, setTab] = useState<'floors' | 'ai' | 'about'>('floors')
+  const [tab, setTabState] = useState<'floors' | 'ai' | 'about' | 'services'>('floors')
+  const setTab = (t: typeof tab) => {
+    setTabState(t)
+    if (t === 'services') onServicesOpen?.()
+  }
+  useEffect(() => {
+    if (servicesFocus) setTabState('services')
+  }, [servicesFocus])
   const [q, setQ] = useState('')
   const [walk, setWalk] = useState<number | null>(null)
   const [ar, setAr] = useState<'idle' | 'starting' | 'on' | 'unsupported'>('idle')
   const counts = useMemo(() => unitCounts(asset), [asset])
+  // The building header shrinks to one line on the Services tab so the list gets the room.
+  const compact = tab === 'services'
   async function startAr() {
     setAr('starting')
     try {
@@ -112,15 +127,24 @@ export function AssetPanel({ asset, assets, selected, onSelect: setSelected, hov
 
   return (
       <aside className={cn('flex min-h-0 flex-col bg-background', className)}>
-        <header className="shrink-0 border-b px-5 pb-3 pt-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="flex items-center gap-1.5 text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
-                <Building2 className="size-3.5" /> {asset.kind} asset{asset.status ? ` · ${asset.status}` : ''}
-              </p>
-              <h2 className="mt-1 font-display text-3xl leading-tight">{asset.name}</h2>
-              {asset.address && <p className="text-sm text-muted-foreground">{asset.address}</p>}
-            </div>
+        <header className={cn('shrink-0 border-b px-5', compact ? 'py-2.5' : 'pb-3 pt-4')}>
+          <div className={cn('flex justify-between gap-3', compact ? 'items-center' : 'items-start')}>
+            {compact ? (
+              <button onClick={() => setTab('floors')} className="min-w-0 text-left" title="Back to the building">
+                <h2 className="truncate font-display text-xl leading-tight">{asset.name}</h2>
+                <p className="truncate text-[11px] text-muted-foreground">
+                  {asset.basements ? `B${asset.basements} + ` : ''}G + {asset.floors} · {asset.units.length} offices · services nearby
+                </p>
+              </button>
+            ) : (
+              <div className="min-w-0">
+                <p className="flex items-center gap-1.5 text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
+                  <Building2 className="size-3.5" /> {asset.kind} asset{asset.status ? ` · ${asset.status}` : ''}
+                </p>
+                <h2 className="mt-1 font-display text-3xl leading-tight">{asset.name}</h2>
+                {asset.address && <p className="text-sm text-muted-foreground">{asset.address}</p>}
+              </div>
+            )}
             <div className="flex shrink-0 gap-1">
               <Link to={`/sales/assets?id=${encodeURIComponent(asset.id)}`} className="grid size-8 place-items-center rounded-md hover:bg-accent" title="Edit in admin" aria-label="Edit in admin">
                 <Pencil className="size-4" />
@@ -132,6 +156,8 @@ export function AssetPanel({ asset, assets, selected, onSelect: setSelected, hov
               )}
             </div>
           </div>
+          {!compact && (
+          <>
           <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
             <Fact label="Floors" value={`${asset.basements ? `B${asset.basements} + ` : ''}G + ${asset.floors}`} />
             <Fact label="Offices" value={`${asset.units.length}${totalArea ? ` · ${Math.round(totalArea).toLocaleString('en-IN')} sq.ft` : ''}`} />
@@ -151,6 +177,8 @@ export function AssetPanel({ asset, assets, selected, onSelect: setSelected, hov
               AR needs Chrome on an ARCore Android phone (iPhone Safari does not support web AR yet). Open this page on such a phone to place the building on your table.
             </p>
           )}
+          </>
+          )}
         </header>
         {walk != null &&
           createPortal(
@@ -160,12 +188,13 @@ export function AssetPanel({ asset, assets, selected, onSelect: setSelected, hov
             document.body,
           )}
 
-        <nav className="flex shrink-0 border-b px-3" role="tablist">
+        <nav className="flex shrink-0 overflow-x-auto border-b px-3" role="tablist">
           {(
             [
-              ['floors', 'Floors & offices', Layers3],
+              ['floors', 'Floors', Layers3],
               ['ai', 'Ask AI', Sparkles],
-              ['about', 'Details & nearby', MapPin],
+              ['about', 'Details', MapPin],
+              ...(services ? ([['services', 'Services', Wrench]] as const) : []),
             ] as const
           ).map(([k, label, Icon]) => (
             <button
@@ -173,7 +202,7 @@ export function AssetPanel({ asset, assets, selected, onSelect: setSelected, hov
               role="tab"
               aria-selected={tab === k}
               onClick={() => setTab(k)}
-              className={cn('-mb-px flex items-center gap-1.5 border-b-2 px-2.5 py-2.5 text-xs font-medium', tab === k ? 'border-brand text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}
+              className={cn('-mb-px flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 py-2.5 text-xs font-medium', tab === k ? 'border-brand text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}
             >
               <Icon className="size-3.5" /> {label}
             </button>
@@ -182,6 +211,7 @@ export function AssetPanel({ asset, assets, selected, onSelect: setSelected, hov
 
         <div className="min-h-0 flex-1 overflow-y-auto" data-lenis-prevent>
           {tab === 'ai' && <AssetAssistant key={asset.id} context={context} />}
+          {tab === 'services' && services}
 
           {tab === 'floors' && (
             <>
@@ -251,6 +281,14 @@ export function AssetPanel({ asset, assets, selected, onSelect: setSelected, hov
                               </span>
                               {u.source && <span>· {u.source}</span>}
                             </span>
+                            {services && (
+                              <button
+                                onClick={(e) => (e.stopPropagation(), setTab('services'))}
+                                className="mt-1.5 inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] hover:bg-accent"
+                              >
+                                <Wrench className="size-3" /> Find a plumber / electrician
+                              </button>
+                            )}
                             {(u.panoId || u.scanId) && (
                               <span className="mt-1.5 flex gap-1.5">
                                 {u.panoId && (

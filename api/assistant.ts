@@ -31,8 +31,10 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 export default async function handler(req: Request): Promise<Response> {
   if (req.method !== 'POST') return json({ error: 'Use POST' }, 405)
-  const apiKey = process.env.SARVAM_API_KEY
-  if (!apiKey) return json({ error: 'The assistant is not configured (SARVAM_API_KEY is missing on the server).' }, 503)
+  // Accept either name; the browser bundle never reads these, so neither reaches the client.
+  const apiKey = process.env.SARVAM_API_KEY || process.env.VITE_SARVAM_API_KEY
+  if (!apiKey)
+    return json({ error: 'The assistant is not configured: add SARVAM_API_KEY in Vercel → Settings → Environment Variables, then redeploy.' }, 503)
 
   let body: { messages?: unknown; context?: unknown }
   try {

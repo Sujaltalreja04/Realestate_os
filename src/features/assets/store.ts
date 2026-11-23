@@ -180,7 +180,7 @@ export function importJson(text: string): number {
 const STATUSES: UnitStatus[] = ['occupied', 'vacant', 'for-sale', 'for-lease', 'unknown']
 
 /** Minimal CSV parser (quoted fields, commas, newlines). */
-function parseCsv(text: string): string[][] {
+export function parseCsv(text: string): string[][] {
   const rows: string[][] = []
   let row: string[] = []
   let cell = ''

@@ -4,6 +4,8 @@ import { cn } from '@/lib/utils'
 import AssetViewer, { type ViewMode } from './AssetViewer'
 import { AssetPanel, unitCounts, useAssetSurroundings } from './AssetPanel'
 import { STATUS_META, useAssets, type Asset, type Unit } from './store'
+import { useNearbyServices, type ServiceFilter } from '@/features/services/nearby'
+import { NearbyServices } from '@/features/services/NearbyServices'
 
 const byUnit = (a: Unit, b: Unit) => a.unit.localeCompare(b.unit, 'en', { numeric: true })
 
@@ -26,6 +28,9 @@ function Explorer({ asset, assets, onClose }: { asset: Asset; assets: Asset[]; o
   const [mode, setMode] = useState<ViewMode>('real')
   const { areas, areasState, nearby, others } = useAssetSurroundings(asset, assets)
   const counts = useMemo(() => unitCounts(asset), [asset])
+  const [servicesWanted, setServicesWanted] = useState(false)
+  const [serviceFilter, setServiceFilter] = useState<ServiceFilter>('all')
+  const services = useNearbyServices(asset.center, servicesWanted)
   const floorUnits = useMemo(() => (selected == null ? [] : asset.units.filter((u) => u.floor === selected).sort(byUnit)), [asset.units, selected])
 
   return (
@@ -97,6 +102,8 @@ function Explorer({ asset, assets, onClose }: { asset: Asset; assets: Asset[]; o
         nearby={nearby}
         areasState={areasState}
         onClose={onClose}
+        onServicesOpen={() => setServicesWanted(true)}
+        services={<NearbyServices items={services.items} state={services.state} osmState={services.osmState} filter={serviceFilter} onFilter={setServiceFilter} />}
         className="max-h-[56svh] w-full shrink-0 border-t lg:max-h-none lg:w-[420px] lg:border-l lg:border-t-0"
       />
     </div>

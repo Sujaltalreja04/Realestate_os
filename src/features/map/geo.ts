@@ -62,6 +62,77 @@ export function routeBetween(a: LngLat, b: LngLat): Promise<Route> {
   return routeCache.get(key)!
 }
 
+/** Drive time and distance from one origin to many places in a single OSRM table request (straight-line estimate on failure). */
+const tableCache = new Map<string, Promise<Route[]>>()
+export function driveTimes(origin: LngLat, dests: LngLat[]): Promise<Route[]> {
+  if (!dests.length) return Promise.resolve([])
+  const fmt = (c: LngLat) => `${c[0].toFixed(5)},${c[1].toFixed(5)}`
+  const key = [origin, ...dests].map(fmt).join(';')
+  const estimate = (b: LngLat): Route => {
+    const km = haversineKm(origin, b) * 1.35
+    return { km, min: (km / 28) * 60, method: 'straight' }
+  }
+  if (!tableCache.has(key)) {
+    tableCache.set(
+      key,
+      (async () => {
+        try {
+          const ctrl = new AbortController()
+          const t = setTimeout(() => ctrl.abort(), 12000)
+          const r = await fetch(`https://router.project-osrm.org/table/v1/driving/${key}?sources=0&annotations=duration,distance`, { signal: ctrl.signal })
+          clearTimeout(t)
+          const j = (await r.json()) as { code: string; durations?: (number | null)[][]; distances?: (number | null)[][] }
+          if (j.code !== 'Ok' || !j.durations?.[0]) throw new Error(j.code)
+          return dests.map((d, i) => {
+            const sec = j.durations![0]![i + 1]
+            const m = j.distances?.[0]?.[i + 1]
+            return sec != null && m != null ? { km: m / 1000, min: sec / 60, method: 'osrm' as const } : estimate(d)
+          })
+        } catch {
+          tableCache.delete(key) // let a later attempt try the router again
+          return dests.map(estimate)
+        }
+      })(),
+    )
+  }
+  return tableCache.get(key)!
+}
+
+/** Road route geometry between two points (OSRM); a straight line when the router is unavailable. */
+const lineCache = new Map<string, Promise<{ coords: LngLat[]; method: 'osrm' | 'straight' }>>()
+export function routeLine(a: LngLat, b: LngLat) {
+  const key = `${a[0].toFixed(5)},${a[1].toFixed(5)};${b[0].toFixed(5)},${b[1].toFixed(5)}`
+  if (!lineCache.has(key)) {
+    lineCache.set(
+      key,
+      (async () => {
+        try {
+          const ctrl = new AbortController()
+          const t = setTimeout(() => ctrl.abort(), 12000)
+          const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${key}?overview=full&geometries=geojson`, { signal: ctrl.signal })
+          clearTimeout(t)
+          const j = (await r.json()) as { code: string; routes?: { geometry: GeoJSON.LineString }[] }
+          if (j.code !== 'Ok' || !j.routes?.[0]) throw new Error(j.code)
+          return { coords: j.routes[0].geometry.coordinates as LngLat[], method: 'osrm' as const }
+        } catch {
+          lineCache.delete(key)
+          return { coords: [a, b], method: 'straight' as const }
+        }
+      })(),
+    )
+  }
+  return lineCache.get(key)!
+}
+
+/** "23.02457, 72.50699" or a Google Maps link ("@23.02,72.50" or "q=23.02,72.50") → [lng, lat]. */
+export function parseCoords(s: string): LngLat | null {
+  const m = s.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) ?? s.match(/(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/)
+  if (!m) return null
+  const lat = Number(m[1])
+  const lng = Number(m[2])
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? [lng, lat] : null
+}
+
 /* ── Place search and reverse geocoding (OpenStreetMap Nominatim) ───────────────────────────── */
 
 /** Postal-style address broken into the parts Indian addresses use. */

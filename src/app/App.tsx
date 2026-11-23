@@ -18,6 +18,7 @@ const MapPage = lazy(() => import('@/features/map/MapPage'))
 const GiftCityMapPage = lazy(() => import('@/features/client/GISMapPage'))
 const AssetPage = lazy(() => import('@/features/assets/AssetPage'))
 const AssetsAdminPage = lazy(() => import('@/features/assets/AssetsAdminPage'))
+const VendorsAdminPage = lazy(() => import('@/features/services/VendorsAdminPage'))
 const GalleryPage = lazy(() => import('@/features/client/GalleryPage'))
 const TownshipPage = lazy(() => import('@/features/client/TownshipPage'))
 const InteriorPage = lazy(() => import('@/features/client/InteriorPage'))
@@ -110,6 +111,7 @@ const router = createBrowserRouter([
               { path: 'competitors', element: page(<CompetitorsPage />) },
               { path: 'inventory', element: page(<InventoryPage />) },
               { path: 'assets', element: page(<AssetsAdminPage />) },
+              { path: 'vendors', element: page(<VendorsAdminPage />) },
               { path: 'copilot', element: page(<CopilotPage />) },
               { path: 'architecture', element: page(<ArchitecturePage />) },
             ],

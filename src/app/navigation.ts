@@ -23,6 +23,7 @@ import {
   Users,
   Wallet,
   Wand2,
+  Wrench,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -129,6 +130,7 @@ export const APPS: Record<AppId, AppDef> = {
         items: [
           { path: '/sales/inventory', label: 'Inventory', description: 'Unit availability by tower', icon: LayoutGrid },
           { path: '/sales/assets', label: 'Assets', description: 'Buildings, floors and offices on the map', icon: Building2 },
+          { path: '/sales/vendors', label: 'Vendors', description: 'Plumbers and electricians near your buildings', icon: Wrench },
           { path: '/sales/copilot', label: 'Copilot', description: 'Ask questions about your data', icon: Sparkles },
         ],
       },
